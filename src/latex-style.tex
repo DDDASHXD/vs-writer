@@ -60,5 +60,6 @@
     \renewcommand{\AttributeTok}[1]{\textcolor[HTML]{003d7a}{#1}}}{}%
 }
 
-% Reference list (citeproc / APA 7): hanging indent 0.5 in (after Pandoc sets \cslhangindent).
-\setlength{\cslhangindent}{0.5in}
+% Reference list (citeproc / APA 7): hanging indent 0.5 in. Pandoc defines \cslhangindent only when
+% --citeproc runs; skip when there is no bibliography so the build works without a .bib file.
+\ifdef{\cslhangindent}{\setlength{\cslhangindent}{0.5in}}{}

@@ -1,10 +1,15 @@
 # Thesis YAML (`project/_frontmatter.md`)
 
-`references-title` in your YAML becomes Pandoc metadata `reference-section-title` in the merged document (the heading above the bibliography).
+`references-title` in your YAML becomes Pandoc metadata `reference-section-title` in the
+merged document (the heading above the bibliography).
 
-`coverpage` is build-only (not sent to Pandoc): path to a PDF **relative to `project/`** (or absolute). If set and the file exists, `pdfunite` prepends it to the body PDF for `dist/thesis.pdf`. Omit or leave unset to output body only.
+`coverpage` is build-only (not sent to Pandoc): path to a PDF **relative to `project/`**
+(or absolute). If set and the file exists, `pdfunite` prepends it to the body PDF for
+`dist/output.pdf`. Omit or leave unset to output body only.
 
-`toc-own-page` is implemented in **`src/pandoc-default.latex`** (Pandoc’s stock template ignores it): when `true`, the template inserts `\\newpage` after `\\maketitle` and before `\\tableofcontents`, so the TOC starts on its own page.
+`toc-own-page` is implemented in **`src/pandoc-default.latex`** (Pandoc’s stock template
+ignores it): when `true`, the template inserts `\\newpage` after `\\maketitle` and
+before `\\tableofcontents`, so the TOC starts on its own page.
 
 Example (all keys optional except you normally keep `title`, `author`, `date`):
 

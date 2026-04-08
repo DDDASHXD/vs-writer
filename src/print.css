@@ -24,9 +24,9 @@ html {
   font-family:
     system-ui,
     -apple-system,
-    "Segoe UI",
+    'Segoe UI',
     Roboto,
-    "Helvetica Neue",
+    'Helvetica Neue',
     Helvetica,
     Arial,
     sans-serif;
@@ -95,12 +95,7 @@ blockquote p:last-child {
 /* Math: serif, centered display (like LaTeX) */
 span.math,
 .display.math {
-  font-family:
-    "Latin Modern Math",
-    "STIX Two Math",
-    "Times New Roman",
-    Times,
-    serif;
+  font-family: 'Latin Modern Math', 'STIX Two Math', 'Times New Roman', Times, serif;
 }
 
 .display.math {
@@ -123,12 +118,7 @@ li {
 /* Code: light panel, thin border, monospace */
 code {
   font-family:
-    ui-monospace,
-    "Cascadia Code",
-    "Source Code Pro",
-    Menlo,
-    Consolas,
-    monospace;
+    ui-monospace, 'Cascadia Code', 'Source Code Pro', Menlo, Consolas, monospace;
   font-size: 0.9em;
   background: rgba(248, 248, 248, 0.9);
   border: 1px solid var(--code-border);
@@ -139,12 +129,7 @@ code {
 pre,
 div.sourceCode {
   font-family:
-    ui-monospace,
-    "Cascadia Code",
-    "Source Code Pro",
-    Menlo,
-    Consolas,
-    monospace;
+    ui-monospace, 'Cascadia Code', 'Source Code Pro', Menlo, Consolas, monospace;
   font-size: 0.88rem;
   line-height: 1.45;
 }

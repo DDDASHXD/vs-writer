@@ -22,7 +22,9 @@ bachelorprojekt/
 
 ![RepoCollab: Connected](./repocollab-example.png)
 
-> ❗ Tryk IKKE på "RepoCollab: Connected" i statuslinjen i bunden af vscode. Det crasher vscode lige nu.
+> ❗ Tryk IKKE på "RepoCollab: Connected" i statuslinjen i bunden af vscode. Det crasher
+> vscode lige nu.
 
-4. Åben vscode indstillinger ved at trykke på `Ctrl + ,` (Windows) eller `Cmd + ,` (Mac).
+4. Åben vscode indstillinger ved at trykke på `Ctrl + ,` (Windows) eller `Cmd + ,`
+   (Mac).
 5. I toppen, søg efter "repo collab display name" og sæt den til dit navn.
