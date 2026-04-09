@@ -18,3 +18,7 @@ yarn-error.log*
 
 # Thesis build (Pandoc / src/build.ts)
 dist/
+
+cv/
+cv-da/
+cv-en/

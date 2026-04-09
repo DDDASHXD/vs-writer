@@ -1,6 +1,7 @@
 #!/usr/bin/env npx tsx
 /**
- * Assembles `project/_frontmatter.md` + numbered chapter markdown, then:
+ * Assembles `project/_frontmatter.md` (or `project/<bundle>/_frontmatter.md`) + numbered
+ * chapter markdown, then:
  * - PDF (Pandoc → LaTeX): `dist/output.pdf`, optionally prepends a cover PDF (`coverpage` in front matter) via pdfunite
  * - Optional HTML + print.css for browser / WeasyPrint workflows
  *
@@ -32,7 +33,9 @@ import {
   parseFrontmatterYaml,
   resolveBibliographyPaths,
   resolveCoverPdfPath,
+  resolveLatexTemplatePath,
   writeBuildLatexIncludes,
+  type MergedYamlOptions,
   type ThesisMeta,
 } from './thesis-meta.js';
 
@@ -50,21 +53,15 @@ function findRepoRoot(): string {
 
 const ROOT = findRepoRoot();
 const SRC = join(ROOT, 'src');
-const PROJECT = join(ROOT, 'project');
+/** Root content folder; bundles live at `project/<name>/`. */
+const PROJECT_BASE = join(ROOT, 'project');
 /** Build outputs (PDF, HTML, merged md, generated TeX snippets). */
 const DIST = join(ROOT, 'dist');
-const FRONTMATTER = join(PROJECT, '_frontmatter.md');
 const CSL_PATH = join(SRC, 'csl', 'apa.csl');
 const LUA_FILTER_PATH = join(SRC, 'pagebreak-before-refs.lua');
 /** Extends Pandoc’s default `.latex` template with `toc-own-page` (see `src/pandoc-default.latex`). */
 const PANDOC_LATEX_TEMPLATE = join(SRC, 'pandoc-default.latex');
 const PRINT_CSS = join(SRC, 'print.css');
-
-const MERGED_FILE = join(DIST, '_merged.md');
-const PDF_OUT = join(DIST, 'output.pdf');
-const HTML_OUT = join(DIST, 'thesis.html');
-/** Paths relative to repo root for Pandoc when cwd is ROOT */
-const HTML_OUT_REL = join('dist', 'thesis.html');
 
 const args = process.argv.slice(2);
 
@@ -81,8 +78,8 @@ const wantHtml = args.includes('--html') || args.includes('--html-only');
 const htmlOnly = args.includes('--html-only');
 const noMergeCover = args.includes('--no-merge-cover');
 
-/** Chapter filenames under project/ (N-*.md), in CLI order; empty = use all chapters. */
-let chapterSelection: string[] = [];
+/** Positional CLI args (bundle name and/or chapter files). */
+const positionalArgs: string[] = [];
 
 for (const a of args) {
   if (KNOWN_FLAGS.has(a)) continue;
@@ -90,20 +87,22 @@ for (const a of args) {
   if (a.startsWith('-')) {
     die(`Unknown option: ${a} (try --help)`, 1);
   }
-  chapterSelection.push(a);
+  positionalArgs.push(a);
 }
 
 if (wantHelp) {
-  console.log(`Usage: tsx src/build.ts [options] [chapter.md ...]
+  console.log(`Usage: tsx src/build.ts [options] [bundle] [chapter.md ...]
 
 Builds dist/output.pdf from project markdown + bibliography.
-project/_frontmatter.md is always prepended. With no chapter arguments, every
-N-*.md file in project/ is included (sorted by number). With chapter names, only
-those files are merged, in the order given.
+project/_frontmatter.md is always prepended (or project/<bundle>/_frontmatter.md
+when the first argument names a bundle folder). With no chapter arguments, every
+N-*.md file in that folder is included (sorted by number).
 
 Examples:
   tsx src/build.ts
+  tsx src/build.ts my-bundle             # project/my-bundle/ -> dist/my-bundle/
   tsx src/build.ts 1-hello-world.md 2-other.md
+  pnpm run build -- my-bundle
   pnpm run build -- 1-hello-world.md 2-other.md
 
 Options:
@@ -225,12 +224,12 @@ function texPath(p: string): string {
 }
 
 /**
- * Writes repo `dist/_pandoc-fonts.tex` with fontspec paths from kpsewhich so XeLaTeX
+ * Writes `dist/.../_pandoc-fonts.tex` with fontspec paths from kpsewhich so XeLaTeX
  * finds TeX Gyre Heros/Cursor reliably. Fallback: helvet + sfdefault.
  */
-function writePdfFontSnippet(): void {
-  mkdirSync(DIST, { recursive: true });
-  const out = join(DIST, '_pandoc-fonts.tex');
+function writePdfFontSnippet(distDir: string): void {
+  mkdirSync(distDir, { recursive: true });
+  const out = join(distDir, '_pandoc-fonts.tex');
   const heros = kpsewhich('texgyreheros-regular.otf');
   if (!heros) {
     writeFileSync(
@@ -282,8 +281,33 @@ function pickPdfEngine(): 'xelatex' | 'pdflatex' {
 
 const CHAPTER_FILE_RE = /^\d+-.*\.md$/;
 
-function listChapters(): string[] {
-  const files = readdirSync(PROJECT).filter((f) => CHAPTER_FILE_RE.test(f));
+/**
+ * First positional is a bundle name if it is not an N-*.md chapter and
+ * `project/<name>/_frontmatter.md` exists.
+ */
+function splitBundleAndChapters(positional: string[]): {
+  bundleName: string | null;
+  chapterArgs: string[];
+} {
+  if (positional.length === 0) {
+    return { bundleName: null, chapterArgs: [] };
+  }
+  const first = positional[0]!.trim();
+  if (CHAPTER_FILE_RE.test(first)) {
+    return { bundleName: null, chapterArgs: [...positional] };
+  }
+  const bundleFrontmatter = join(PROJECT_BASE, first, '_frontmatter.md');
+  if (existsSync(bundleFrontmatter)) {
+    return { bundleName: first, chapterArgs: positional.slice(1) };
+  }
+  die(
+    `Unknown first argument "${first}". Expected project/${first}/_frontmatter.md or an N-*.md chapter file.`,
+    1
+  );
+}
+
+function listChapters(projectDir: string): string[] {
+  const files = readdirSync(projectDir).filter((f) => CHAPTER_FILE_RE.test(f));
   return files.sort((a, b) => {
     const na = Number.parseInt(a.replace(/^(\d+).*/, '$1'), 10);
     const nb = Number.parseInt(b.replace(/^(\d+).*/, '$1'), 10);
@@ -292,13 +316,15 @@ function listChapters(): string[] {
 }
 
 /**
- * Resolves CLI chapter arguments to basenames under `project/`. Preserves order,
+ * Resolves CLI chapter arguments to basenames under `projectDir`. Preserves order,
  * dedupes repeated names. Empty `requested` means all chapters (sorted).
  */
-function resolveChapterFiles(requested: string[]): string[] {
+function resolveChapterFiles(requested: string[], projectDir: string): string[] {
   if (requested.length === 0) {
-    const all = listChapters();
-    if (all.length === 0) die(`No chapter files matching N-*.md in ${PROJECT}`, 1);
+    const all = listChapters(projectDir);
+    if (all.length === 0) {
+      die(`No chapter files matching N-*.md in ${rel(projectDir)}`, 1);
+    }
     return all;
   }
 
@@ -311,12 +337,9 @@ function resolveChapterFiles(requested: string[]): string[] {
       die(`Invalid chapter path: ${raw}`, 1);
     }
     if (!CHAPTER_FILE_RE.test(name)) {
-      die(
-        `Not a chapter file (expected project/N-name.md): ${name}`,
-        1
-      );
+      die(`Not a chapter file (expected N-name.md): ${name}`, 1);
     }
-    const abs = join(PROJECT, name);
+    const abs = join(projectDir, name);
     if (!existsSync(abs)) {
       die(`Chapter file not found: ${name} (${rel(abs)})`, 1);
     }
@@ -326,7 +349,7 @@ function resolveChapterFiles(requested: string[]): string[] {
   }
 
   if (out.length === 0) {
-    die(`No chapter files matching N-*.md in ${PROJECT}`, 1);
+    die(`No chapter files matching N-*.md in ${rel(projectDir)}`, 1);
   }
   return out;
 }
@@ -347,47 +370,81 @@ function countMergedBody(merged: string): { words: number; chars: number } {
 function buildMergedMarkdown(
   meta: ThesisMeta,
   rawYaml: Record<string, unknown>,
-  chapterFiles: string[]
+  chapterFiles: string[],
+  projectDir: string,
+  mergedYamlOptions?: MergedYamlOptions
 ): string {
-  const yamlBlock = mergedYamlDocument(meta, rawYaml);
+  const yamlBlock = mergedYamlDocument(meta, rawYaml, mergedYamlOptions);
   const parts: string[] = [`---\n${yamlBlock}\n---\n\n`];
 
   for (const f of chapterFiles) {
-    parts.push(readUtf8(join(PROJECT, f)).replace(/\r\n/g, '\n').trimEnd(), '\n\n');
+    parts.push(readUtf8(join(projectDir, f)).replace(/\r\n/g, '\n').trimEnd(), '\n\n');
   }
 
   return parts.join('');
 }
+
+/** Forward-slash path from repo root for TeX `\\input` (cwd = repo root when Pandoc runs). */
+function fontsTexRelFromDist(distDir: string): string {
+  return rel(join(distDir, '_pandoc-fonts.tex')).replace(/\\/g, '/');
+}
+
+function pandocResourcePath(bundleName: string | null): string {
+  const base = texPath(join('project', bundleName ?? ''));
+  if (!bundleName) return 'project';
+  return `project:${base}`;
+}
+
+type PandocPdfContext = {
+  distDir: string;
+  mergedFile: string;
+  resourcePath: string;
+  latexTemplate: string;
+  useThesisHeaderIncludes: boolean;
+  useDefaultGeometry: boolean;
+};
 
 async function runPandocPdf(
   merged: string,
   meta: ThesisMeta,
   bibPaths: string[],
   extraMeta: string[],
-  outputPdfAbs: string
+  outputPdfAbs: string,
+  ctx: PandocPdfContext
 ): Promise<void> {
-  writePdfFontSnippet();
-  writeBuildLatexIncludes(meta, DIST, SRC);
+  const fontsRel = fontsTexRelFromDist(ctx.distDir);
+  writePdfFontSnippet(ctx.distDir);
+  if (ctx.useThesisHeaderIncludes) {
+    writeBuildLatexIncludes(meta, ctx.distDir, SRC, fontsRel);
+  }
+
   const engine = pickPdfEngine();
 
-  if (!existsSync(PANDOC_LATEX_TEMPLATE)) {
-    die(`Missing LaTeX template: ${PANDOC_LATEX_TEMPLATE}`, 1);
+  if (!existsSync(ctx.latexTemplate)) {
+    die(`Missing LaTeX template: ${ctx.latexTemplate}`, 1);
   }
 
   const pandocArgs: string[] = [
-    texPath(MERGED_FILE),
-    '--from=markdown+smart',
+    texPath(ctx.mergedFile),
+    '--from=markdown+smart+raw_tex',
     '--to=pdf',
     '--output=' + texPath(outputPdfAbs),
-    '--template=' + texPath(PANDOC_LATEX_TEMPLATE),
-    '--resource-path=project',
-    '--include-in-header=' + texPath(join(DIST, '_pandoc-build-includes.tex')),
+    '--template=' + texPath(ctx.latexTemplate),
+    '--resource-path=' + ctx.resourcePath,
     '--highlight-style=kate',
     '--pdf-engine=' + engine,
-    '-V',
-    'geometry=left=3cm,right=3cm,top=2cm,bottom=2cm',
     ...extraMeta,
   ];
+
+  if (ctx.useThesisHeaderIncludes) {
+    pandocArgs.push(
+      '--include-in-header=' +
+        texPath(join(ctx.distDir, '_pandoc-build-includes.tex'))
+    );
+  }
+  if (ctx.useDefaultGeometry) {
+    pandocArgs.push('-V', 'geometry=left=3cm,right=3cm,top=2cm,bottom=2cm');
+  }
 
   if (bibPaths.length > 0) {
     for (const b of bibPaths) {
@@ -401,7 +458,7 @@ async function runPandocPdf(
     );
   }
 
-  writeFileSync(MERGED_FILE, merged, 'utf-8');
+  writeFileSync(ctx.mergedFile, merged, 'utf-8');
 
   await withWaveLine('Generating PDF', async () => {
     const r = await spawnComplete('pandoc', pandocArgs, { cwd: ROOT });
@@ -414,29 +471,36 @@ async function runPandocPdf(
   });
 }
 
-const HTML_SUPPRESS_TITLE_HEADER = join(DIST, '_suppress-title-page-header.html');
+type PandocHtmlContext = {
+  distDir: string;
+  mergedFile: string;
+  htmlOutRel: string;
+  resourcePath: string;
+};
 
 async function runPandocHtml(
   merged: string,
   meta: ThesisMeta,
-  bibPaths: string[]
+  bibPaths: string[],
+  ctx: PandocHtmlContext
 ): Promise<void> {
-  mkdirSync(DIST, { recursive: true });
+  mkdirSync(ctx.distDir, { recursive: true });
 
   const pandocArgs: string[] = [
-    texPath(MERGED_FILE),
-    '--from=markdown+smart',
+    texPath(ctx.mergedFile),
+    '--from=markdown+smart+raw_tex',
     '--to=html5',
-    '--output=' + HTML_OUT_REL,
-    '--resource-path=project',
+    '--output=' + ctx.htmlOutRel,
+    '--resource-path=' + ctx.resourcePath,
     '--standalone',
     '--highlight-style=kate',
     '--embed-resources',
   ];
 
   if (!meta.titlePage) {
+    const suppressPath = join(ctx.distDir, '_suppress-title-page-header.html');
     writeFileSync(
-      HTML_SUPPRESS_TITLE_HEADER,
+      suppressPath,
       [
         '<style type="text/css">',
         'header#title-block-header .title,',
@@ -448,7 +512,7 @@ async function runPandocHtml(
       ].join('\n'),
       'utf-8'
     );
-    pandocArgs.push('--include-in-header=' + texPath(HTML_SUPPRESS_TITLE_HEADER));
+    pandocArgs.push('--include-in-header=' + texPath(suppressPath));
   }
 
   if (bibPaths.length > 0) {
@@ -467,7 +531,7 @@ async function runPandocHtml(
     pandocArgs.push('--css=' + texPath(PRINT_CSS));
   }
 
-  writeFileSync(MERGED_FILE, merged, 'utf-8');
+  writeFileSync(ctx.mergedFile, merged, 'utf-8');
 
   await withWaveLine('Generating HTML', async () => {
     const r = await spawnComplete('pandoc', pandocArgs, { cwd: ROOT });
@@ -484,26 +548,40 @@ async function main(): Promise<void> {
   if (!which('pandoc'))
     die('pandoc not found. Install: https://pandoc.org/installing.html', 1);
 
-  if (!existsSync(FRONTMATTER)) die(`Missing ${FRONTMATTER}`, 1);
+  const { bundleName, chapterArgs } = splitBundleAndChapters(positionalArgs);
+  const activeProjectDir = bundleName
+    ? join(PROJECT_BASE, bundleName)
+    : PROJECT_BASE;
+  const distDir = bundleName ? join(DIST, bundleName) : DIST;
+  const frontmatterPath = join(activeProjectDir, '_frontmatter.md');
+  const mergedFile = join(distDir, '_merged.md');
+  const pdfOut = join(distDir, 'output.pdf');
+  const htmlOutRel = bundleName
+    ? join('dist', bundleName, 'thesis.html')
+    : join('dist', 'thesis.html');
+  const htmlOutAbs = join(ROOT, htmlOutRel);
+  const resourcePath = pandocResourcePath(bundleName);
 
-  mkdirSync(DIST, { recursive: true });
+  if (!existsSync(frontmatterPath)) die(`Missing ${frontmatterPath}`, 1);
+
+  mkdirSync(distDir, { recursive: true });
 
   let rawYaml: Record<string, unknown>;
   try {
-    rawYaml = parseFrontmatterYaml(FRONTMATTER);
+    rawYaml = parseFrontmatterYaml(frontmatterPath);
   } catch (e) {
     die(e instanceof Error ? e.message : String(e), 1);
   }
 
   if (rawYaml['header-includes'] !== undefined) {
     die(
-      'Remove `header-includes` from project/_frontmatter.md - LaTeX preamble is generated under dist/ by the build.',
+      'Remove `header-includes` from front matter — LaTeX preamble is generated under dist/ by the build.',
       1
     );
   }
 
   const meta = normalizeConfig(rawYaml);
-  const bibPaths = resolveBibliographyPaths(rawYaml, PROJECT);
+  const bibPaths = resolveBibliographyPaths(rawYaml, activeProjectDir);
   if (bibPaths.length > 0) {
     if (!existsSync(CSL_PATH)) {
       die(`Missing APA CSL for citeproc: ${CSL_PATH}`, 1);
@@ -516,25 +594,52 @@ async function main(): Promise<void> {
     }
   }
 
-  const chapterFiles = resolveChapterFiles(chapterSelection);
-  const merged = buildMergedMarkdown(meta, rawYaml, chapterFiles);
-  const coverPdf = resolveCoverPdfPath(rawYaml, PROJECT);
+  const customLatex = resolveLatexTemplatePath(rawYaml, activeProjectDir);
+  const mergedYamlOpts: MergedYamlOptions | undefined = customLatex
+    ? { fontsIncludeRel: fontsTexRelFromDist(distDir) }
+    : undefined;
+
+  const chapterFiles = resolveChapterFiles(chapterArgs, activeProjectDir);
+  const merged = buildMergedMarkdown(
+    meta,
+    rawYaml,
+    chapterFiles,
+    activeProjectDir,
+    mergedYamlOpts
+  );
+  const coverPdf = resolveCoverPdfPath(rawYaml, activeProjectDir);
   const { words, chars } = countMergedBody(merged);
+
+  const pdfCtx: PandocPdfContext = {
+    distDir,
+    mergedFile,
+    resourcePath,
+    latexTemplate: customLatex ?? PANDOC_LATEX_TEMPLATE,
+    useThesisHeaderIncludes: customLatex === null,
+    useDefaultGeometry: customLatex === null,
+  };
+
+  const htmlCtx: PandocHtmlContext = {
+    distDir,
+    mergedFile,
+    htmlOutRel,
+    resourcePath,
+  };
 
   const chapterCount = chapterFiles.length;
   const chapterLabel = chapterCount === 1 ? 'chapter' : 'chapters';
   const chapterDetail =
-    chapterSelection.length > 0
-      ? ` (${chapterFiles.join(', ')})`
-      : '';
+    chapterArgs.length > 0 ? ` (${chapterFiles.join(', ')})` : '';
+  const bundleLabel = bundleName ? `project/${bundleName}/` : 'project/';
   console.log('vs-writer build');
+  console.log(`  bundle      ${bundleLabel}`);
   console.log(`  chapters    ${chapterCount} ${chapterLabel}${chapterDetail}`);
-  console.log(`  output      ${rel(DIST)}`);
+  console.log(`  output      ${rel(distDir)}`);
   console.log(`  body        ${words} words · ${chars} characters`);
 
   if (wantHtml) {
-    await runPandocHtml(merged, meta, bibPaths);
-    console.log(`  html        ${rel(HTML_OUT)}`);
+    await runPandocHtml(merged, meta, bibPaths, htmlCtx);
+    console.log(`  html        ${rel(htmlOutAbs)}`);
     if (!existsSync(PRINT_CSS)) {
       console.warn(
         `  (optional)  ${rel(PRINT_CSS)} not found — HTML uses Pandoc defaults.`
@@ -561,8 +666,8 @@ async function main(): Promise<void> {
   }
 
   if (noMergeCover) {
-    await runPandocPdf(merged, meta, bibPaths, pdfMeta, PDF_OUT);
-    console.log(`  pdf         ${rel(PDF_OUT)}`);
+    await runPandocPdf(merged, meta, bibPaths, pdfMeta, pdfOut, pdfCtx);
+    console.log(`  pdf         ${rel(pdfOut)}`);
     return;
   }
 
@@ -572,9 +677,9 @@ async function main(): Promise<void> {
   if (coverOk && pdfuniteCmd) {
     const tmpBody = join(tmpdir(), `md-project-thesis-${Date.now()}.pdf`);
     try {
-      await runPandocPdf(merged, meta, bibPaths, pdfMeta, tmpBody);
+      await runPandocPdf(merged, meta, bibPaths, pdfMeta, tmpBody, pdfCtx);
       await withWaveLine('Merging cover PDF', async () => {
-        const r = await spawnComplete(pdfuniteCmd, [coverPdf!, tmpBody, PDF_OUT], {
+        const r = await spawnComplete(pdfuniteCmd, [coverPdf!, tmpBody, pdfOut], {
           cwd: ROOT,
         });
         if (r.status !== 0) {
@@ -603,10 +708,10 @@ async function main(): Promise<void> {
         '  warning     pdfunite not found (e.g. brew install poppler) — building without cover merge.'
       );
     }
-    await runPandocPdf(merged, meta, bibPaths, pdfMeta, PDF_OUT);
+    await runPandocPdf(merged, meta, bibPaths, pdfMeta, pdfOut, pdfCtx);
   }
 
-  console.log(`  pdf         ${rel(PDF_OUT)}`);
+  console.log(`  pdf         ${rel(pdfOut)}`);
 }
 
 main().catch((err: unknown) => {
