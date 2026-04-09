@@ -42,8 +42,8 @@ $after-header-includes.latex()$
 $hypersetup.latex()$
 
 $if(title)$
+$if(title-page)$
 \title{$title$$if(thanks)$\thanks{$thanks$}$endif$}
-$endif$
 $if(subtitle)$
 \usepackage{etoolbox}
 \makeatletter
@@ -53,6 +53,8 @@ $if(subtitle)$
 \makeatother
 \subtitle{$subtitle$}
 $endif$
+$endif$
+$endif$
 \author{$for(author)$$author$$sep$ \and $endfor$}
 \date{$date$}
 
@@ -61,7 +63,15 @@ $if(has-frontmatter)$
 \frontmatter
 $endif$
 $if(title)$
+$if(title-page)$
 \maketitle
+$endif$
+$if(abstract)$
+\begin{abstract}
+$abstract$
+\end{abstract}
+$endif$
+$else$
 $if(abstract)$
 \begin{abstract}
 $abstract$

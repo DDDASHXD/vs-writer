@@ -344,11 +344,15 @@ async function runPandocPdf(
   });
 }
 
+const HTML_SUPPRESS_TITLE_HEADER = join(DIST, '_suppress-title-page-header.html');
+
 async function runPandocHtml(
   merged: string,
   meta: ThesisMeta,
   bibPaths: string[]
 ): Promise<void> {
+  mkdirSync(DIST, { recursive: true });
+
   const pandocArgs: string[] = [
     texPath(MERGED_FILE),
     '--from=markdown+smart',
@@ -359,6 +363,23 @@ async function runPandocHtml(
     '--highlight-style=kate',
     '--embed-resources',
   ];
+
+  if (!meta.titlePage) {
+    writeFileSync(
+      HTML_SUPPRESS_TITLE_HEADER,
+      [
+        '<style type="text/css">',
+        'header#title-block-header .title,',
+        'header#title-block-header .subtitle,',
+        'header#title-block-header .author,',
+        'header#title-block-header .date { display: none !important; }',
+        '</style>',
+        '',
+      ].join('\n'),
+      'utf-8'
+    );
+    pandocArgs.push('--include-in-header=' + texPath(HTML_SUPPRESS_TITLE_HEADER));
+  }
 
   if (bibPaths.length > 0) {
     for (const b of bibPaths) {

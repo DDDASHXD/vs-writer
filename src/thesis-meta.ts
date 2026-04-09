@@ -23,6 +23,8 @@ export type ThesisMeta = {
   footerCenter: string;
   /** `undefined` = default “Page \\thepage”; `""` = empty */
   footerRight?: string;
+  /** When false, PDF/HTML omit the formatted title block (`\\maketitle` / HTML header). Default true. */
+  titlePage: boolean;
 };
 
 const DEFAULT_META: ThesisMeta = {
@@ -41,6 +43,7 @@ const DEFAULT_META: ThesisMeta = {
   headerCenter: '',
   headerRight: '',
   footerCenter: '',
+  titlePage: true,
 };
 
 function str(v: unknown): string {
@@ -217,6 +220,10 @@ export function normalizeConfig(raw: Record<string, unknown>): ThesisMeta {
   if (str(raw['footer-center'])) o.footerCenter = str(raw['footer-center']);
   if ('footer-right' in raw) o.footerRight = strOpt(raw['footer-right']);
 
+  if (raw['title-page'] !== undefined) {
+    o.titlePage = bool(raw['title-page'], DEFAULT_META.titlePage);
+  }
+
   return o;
 }
 
@@ -267,6 +274,7 @@ export function mergedYamlDocument(
     subtitle: meta.subtitle,
     author: meta.author,
     date: meta.date,
+    'title-page': meta.titlePage,
     toc: meta.toc,
     'toc-depth': meta.tocDepth,
     'toc-own-page': meta.tocOwnPage,
