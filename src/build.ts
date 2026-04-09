@@ -9,6 +9,7 @@
  *
  * Usage:
  *   pnpm build
+ *   pnpm run build -- 1-hello-world.md 2-other.md   # only those chapters (front matter always included)
  *   pnpm exec tsx src/build.ts --html
  *   pnpm exec tsx src/build.ts --html-only
  *   pnpm exec tsx src/build.ts --no-merge-cover
@@ -24,7 +25,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import {
   mergedYamlDocument,
   normalizeConfig,
@@ -67,15 +68,43 @@ const HTML_OUT_REL = join('dist', 'thesis.html');
 
 const args = process.argv.slice(2);
 
+const KNOWN_FLAGS = new Set([
+  '--help',
+  '-h',
+  '--html',
+  '--html-only',
+  '--no-merge-cover',
+]);
+
 const wantHelp = args.includes('--help') || args.includes('-h');
 const wantHtml = args.includes('--html') || args.includes('--html-only');
 const htmlOnly = args.includes('--html-only');
 const noMergeCover = args.includes('--no-merge-cover');
 
+/** Chapter filenames under project/ (N-*.md), in CLI order; empty = use all chapters. */
+let chapterSelection: string[] = [];
+
+for (const a of args) {
+  if (KNOWN_FLAGS.has(a)) continue;
+  if (a === '--') continue;
+  if (a.startsWith('-')) {
+    die(`Unknown option: ${a} (try --help)`, 1);
+  }
+  chapterSelection.push(a);
+}
+
 if (wantHelp) {
-  console.log(`Usage: tsx src/build.ts [options]
+  console.log(`Usage: tsx src/build.ts [options] [chapter.md ...]
 
 Builds dist/output.pdf from project markdown + bibliography.
+project/_frontmatter.md is always prepended. With no chapter arguments, every
+N-*.md file in project/ is included (sorted by number). With chapter names, only
+those files are merged, in the order given.
+
+Examples:
+  tsx src/build.ts
+  tsx src/build.ts 1-hello-world.md 2-other.md
+  pnpm run build -- 1-hello-world.md 2-other.md
 
 Options:
   --html            Also write dist/thesis.html (uses src/print.css if present)
@@ -251,13 +280,55 @@ function pickPdfEngine(): 'xelatex' | 'pdflatex' {
   );
 }
 
+const CHAPTER_FILE_RE = /^\d+-.*\.md$/;
+
 function listChapters(): string[] {
-  const files = readdirSync(PROJECT).filter((f) => /^\d+-.*\.md$/.test(f));
+  const files = readdirSync(PROJECT).filter((f) => CHAPTER_FILE_RE.test(f));
   return files.sort((a, b) => {
     const na = Number.parseInt(a.replace(/^(\d+).*/, '$1'), 10);
     const nb = Number.parseInt(b.replace(/^(\d+).*/, '$1'), 10);
     return na - nb;
   });
+}
+
+/**
+ * Resolves CLI chapter arguments to basenames under `project/`. Preserves order,
+ * dedupes repeated names. Empty `requested` means all chapters (sorted).
+ */
+function resolveChapterFiles(requested: string[]): string[] {
+  if (requested.length === 0) {
+    const all = listChapters();
+    if (all.length === 0) die(`No chapter files matching N-*.md in ${PROJECT}`, 1);
+    return all;
+  }
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  for (const raw of requested) {
+    const name = basename(raw.trim());
+    if (!name || name === '.' || name === '..') {
+      die(`Invalid chapter path: ${raw}`, 1);
+    }
+    if (!CHAPTER_FILE_RE.test(name)) {
+      die(
+        `Not a chapter file (expected project/N-name.md): ${name}`,
+        1
+      );
+    }
+    const abs = join(PROJECT, name);
+    if (!existsSync(abs)) {
+      die(`Chapter file not found: ${name} (${rel(abs)})`, 1);
+    }
+    if (seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+
+  if (out.length === 0) {
+    die(`No chapter files matching N-*.md in ${PROJECT}`, 1);
+  }
+  return out;
 }
 
 function readUtf8(p: string): string {
@@ -275,14 +346,13 @@ function countMergedBody(merged: string): { words: number; chars: number } {
 
 function buildMergedMarkdown(
   meta: ThesisMeta,
-  rawYaml: Record<string, unknown>
+  rawYaml: Record<string, unknown>,
+  chapterFiles: string[]
 ): string {
   const yamlBlock = mergedYamlDocument(meta, rawYaml);
   const parts: string[] = [`---\n${yamlBlock}\n---\n\n`];
-  const chapters = listChapters();
-  if (chapters.length === 0) die(`No chapter files matching N-*.md in ${PROJECT}`, 1);
 
-  for (const f of chapters) {
+  for (const f of chapterFiles) {
     parts.push(readUtf8(join(PROJECT, f)).replace(/\r\n/g, '\n').trimEnd(), '\n\n');
   }
 
@@ -446,15 +516,19 @@ async function main(): Promise<void> {
     }
   }
 
-  const merged = buildMergedMarkdown(meta, rawYaml);
+  const chapterFiles = resolveChapterFiles(chapterSelection);
+  const merged = buildMergedMarkdown(meta, rawYaml, chapterFiles);
   const coverPdf = resolveCoverPdfPath(rawYaml, PROJECT);
-  const chapters = listChapters();
   const { words, chars } = countMergedBody(merged);
 
-  const chapterCount = chapters.length;
+  const chapterCount = chapterFiles.length;
   const chapterLabel = chapterCount === 1 ? 'chapter' : 'chapters';
+  const chapterDetail =
+    chapterSelection.length > 0
+      ? ` (${chapterFiles.join(', ')})`
+      : '';
   console.log('vs-writer build');
-  console.log(`  chapters    ${chapterCount} ${chapterLabel}`);
+  console.log(`  chapters    ${chapterCount} ${chapterLabel}${chapterDetail}`);
   console.log(`  output      ${rel(DIST)}`);
   console.log(`  body        ${words} words · ${chars} characters`);
 
